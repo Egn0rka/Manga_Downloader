@@ -10,6 +10,12 @@ from urllib.parse import urlparse, parse_qs, urlencode
 from concurrent.futures import ThreadPoolExecutor
 from DrissionPage import ChromiumPage, ChromiumOptions
 
+try:
+    from DrissionPage.errors import PageDisconnectedError, BrowserConnectError
+except ImportError:
+    PageDisconnectedError = Exception
+    BrowserConnectError = Exception
+
 from i18n import tr
 
 LIB_SOCIAL_KEYWORDS = [
@@ -45,6 +51,28 @@ MANGADEX_UUID_RE = re.compile(
 
 SUPPORTED_KEYWORDS = LIB_SOCIAL_KEYWORDS + MADARA_KEYWORDS + SENKURO_DOMAINS + MANGADEX_DOMAINS
 AGE_RESTRICTED_KEYWORDS = ["hentai", "slash", "shlib", "yaoi"]
+
+
+def is_page_disconnected_error(err: Exception) -> bool:
+    """Визначає, чи викликана помилка розривом CDP-з'єднання зі сторінкою або закриттям Chromium."""
+    if isinstance(err, (PageDisconnectedError, BrowserConnectError)):
+        return True
+    msg = str(err).lower()
+    return (
+        "与页面的连接已断开" in msg
+        or "connection to the page has been disconnected" in msg
+        or ("disconnected" in msg and "page" in msg)
+    )
+
+
+def is_browser_alive(page) -> bool:
+    """Перевіряє, чи активне з'єднання CDP з вкладкою Chromium."""
+    if page is None:
+        return False
+    try:
+        return bool(page.states.is_alive)
+    except Exception:
+        return False
 
 
 def is_mangadex_site(url: str) -> bool:
@@ -97,6 +125,8 @@ def init_browser(on_log=None):
     if on_log:
         on_log(tr("log_init_browser"), "info")
     co = ChromiumOptions()
+    co.set_argument("--disable-dev-shm-usage")
+    co.set_argument("--hide-crash-restore-bubble")
     page = ChromiumPage(co)
     return page
 
@@ -164,8 +194,9 @@ def bypass_age_warning(page):
         """)
         if clicked:
             time.sleep(1.2)
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
 
 
 def _make_chapter_entry(vol: str, ch_num: str, url: str, bid: str = "", team: str = "") -> dict:
@@ -430,7 +461,6 @@ def _extract_chapters_mangadex(
                 continue
 
             attrs = item.get("attributes") or {}
-            # Пропускаємо зовнішні глави (MangaPlus тощо), де немає картинок на серверах MangaDex
             if attrs.get("externalUrl") or attrs.get("pages") == 0:
                 continue
 
@@ -508,7 +538,6 @@ def _extract_images_mangadex(
     base_url = (payload.get("baseUrl") or "").rstrip("/")
     ch_obj = payload.get("chapter") or {}
     ch_hash = (ch_obj.get("hash") or "").strip()
-    # Використовуємо саме 'data' (оригінали без стиснення), а не 'dataSaver'
     files = ch_obj.get("data") or []
 
     if not base_url or not ch_hash or not isinstance(files, list) or not files:
@@ -541,6 +570,8 @@ def _extract_chapters_lib(page, url: str, on_log=None, stop_event: threading.Eve
     try:
         page.get(url)
     except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         log(tr("log_page_load_err", err=e), "error")
         return []
 
@@ -628,8 +659,9 @@ def _extract_chapters_lib(page, url: str, on_log=None, stop_event: threading.Eve
                 chapters_list = list(unique_chapters)
                 chapters_list.sort(key=lambda x: (x['vol_float'], x['num_float']))
                 return chapters_list
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
 
     # Спосіб 2: Швидке сканування HTML із атомарним JS-скролом та розпізнаванням перекладачів
     log(tr("log_api_fallback_html"), "warn")
@@ -638,8 +670,9 @@ def _extract_chapters_lib(page, url: str, on_log=None, stop_event: threading.Eve
 
     try:
         page.scroll.to_top()
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
     time.sleep(0.5)
 
     same_pos_count = 0
@@ -761,7 +794,9 @@ def _extract_chapters_lib(page, url: str, on_log=None, stop_event: threading.Eve
                 if same_pos_count >= 5:
                     break
                 time.sleep(0.25)
-        except Exception:
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             break
 
     chapters_list.sort(key=lambda x: (x['vol_float'], x['num_float']))
@@ -839,8 +874,9 @@ def try_extract_images_from_api(page):
                             full_url = img_path
                         if full_url not in images:
                             images.append(full_url)
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
     return images
 
 
@@ -929,6 +965,8 @@ def _extract_images_lib(
     try:
         page.get(url)
     except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         log(tr("log_reader_open_err", err=e), "error")
         return []
 
@@ -954,8 +992,9 @@ def _extract_images_lib(
 
     try:
         page.scroll.to_top()
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
 
     total_pages = 0
     images = []
@@ -979,8 +1018,9 @@ def _extract_images_lib(
             if init_state.get('totalPages', 0) > 1:
                 total_pages = init_state['totalPages']
             append_valid_images(init_state.get('imgs', []), images, on_new_image)
-        except Exception:
-            pass
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
 
         if total_pages > 1 or len(images) > 0:
             break
@@ -1002,7 +1042,9 @@ def _extract_images_lib(
         prev_len = len(images)
         try:
             state = page.run_js(ATOMIC_SCAN_AND_SCROLL_JS, True, 2.0) or {}
-        except Exception:
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             break
 
         if total_pages == 0 and state.get('totalPages', 0) > 1:
@@ -1030,8 +1072,9 @@ def _extract_images_lib(
             if same_bottom_count in (2, 5, 9):
                 try:
                     page.run_js('window.scrollBy(0, -350); setTimeout(() => window.scrollBy(0, 600), 60);')
-                except Exception:
-                    pass
+                except Exception as e:
+                    if is_page_disconnected_error(e):
+                        raise
                 time.sleep(0.22)
             elif same_bottom_count >= 12:
                 has_end_marker = state.get('hasEndMarker', False)
@@ -1042,8 +1085,9 @@ def _extract_images_lib(
                         log(tr("log_waiting_pages", cur=len(images), total=total_pages), "warn")
                     try:
                         page.run_js('window.scrollBy(0, -450); setTimeout(() => window.scrollBy(0, 750), 80);')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        if is_page_disconnected_error(e):
+                            raise
                     same_bottom_count = 7
                     time.sleep(0.28)
                 elif total_pages == 0 and len(images) <= 2 and not has_end_marker and unknown_total_retries < 5:
@@ -1051,8 +1095,9 @@ def _extract_images_lib(
                     log(tr("log_pages_still_loading", count=len(images)), "warn")
                     try:
                         page.run_js('window.scrollBy(0, -400); setTimeout(() => window.scrollBy(0, 800), 80);')
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        if is_page_disconnected_error(e):
+                            raise
                     same_bottom_count = 6
                     time.sleep(0.3)
                 else:
@@ -1090,6 +1135,8 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
         try:
             page.get(url)
         except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             log(tr("log_page_load_err", err=e), "error")
             return []
 
@@ -1107,8 +1154,9 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
             prev_count = 0
             try:
                 prev_count = page.run_js('return document.querySelectorAll(\'a[href*="/chapter-"]\').length;') or 0
-            except Exception:
-                pass
+            except Exception as e:
+                if is_page_disconnected_error(e):
+                    raise
 
             clicked = False
             try:
@@ -1158,7 +1206,9 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
                     }
                     return false;
                 """)
-            except Exception:
+            except Exception as e:
+                if is_page_disconnected_error(e):
+                    raise
                 clicked = False
 
             if not clicked:
@@ -1172,8 +1222,9 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
                         time.sleep(0.2)
                         btn.click()
                         clicked = True
-                except Exception:
-                    pass
+                except Exception as e:
+                    if is_page_disconnected_error(e):
+                        raise
 
             if clicked:
                 log(tr("log_madara_show_more"), "success")
@@ -1182,7 +1233,9 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
                     new_count = page.run_js('return document.querySelectorAll(\'a[href*="/chapter-"]\').length;') or 0
                     if new_count == prev_count and attempt >= 1:
                         break
-                except Exception:
+                except Exception as e:
+                    if is_page_disconnected_error(e):
+                        raise
                     break
             else:
                 break
@@ -1193,7 +1246,9 @@ def _extract_chapters_madara(page, url: str, on_log=None, stop_event: threading.
                     .map(a => ({ href: a.href || a.getAttribute('href') || '', text: (a.innerText || '').trim() }))
                     .filter(item => item.href);
             """) or []
-        except Exception:
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             raw_links = []
 
         path_parts = [p for p in urlparse(url).path.strip('/').split('/') if p]
@@ -1286,7 +1341,9 @@ def _extract_madara_instant(page) -> list[str]:
                 return resolveUrl(raw);
             }).filter(Boolean);
         """) or []
-    except Exception:
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         raw_srcs = []
 
     bad_keywords = [
@@ -1379,6 +1436,8 @@ def _extract_images_madara(
         try:
             page.get(url)
         except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             log(tr("log_reader_open_err", err=e), "error")
             return []
 
@@ -1408,7 +1467,13 @@ def _extract_images_madara(
         for _ in range(80):
             if stop_event and stop_event.is_set():
                 break
-            state = page.run_js(ATOMIC_SCAN_AND_SCROLL_MADARA_JS, True) or {}
+            try:
+                state = page.run_js(ATOMIC_SCAN_AND_SCROLL_MADARA_JS, True) or {}
+            except Exception as e:
+                if is_page_disconnected_error(e):
+                    raise
+                break
+
             for src in state.get('imgs', []):
                 src = src.strip()
                 if src.startswith('//'):
@@ -1469,6 +1534,8 @@ def _extract_chapters_senkuro(page, url: str, on_log=None, stop_event: threading
     try:
         page.get(target_url)
     except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         log(tr("log_page_load_err", err=e), "error")
         return []
 
@@ -1484,8 +1551,9 @@ def _extract_chapters_senkuro(page, url: str, on_log=None, stop_event: threading
 
     try:
         page.scroll.to_top()
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
     time.sleep(0.4)
 
     seen_chapters: dict[str, dict] = {}
@@ -1515,7 +1583,6 @@ def _extract_chapters_senkuro(page, url: str, on_log=None, stop_event: threading
                     let num = '';
 
                     for (const line of lines) {
-                        // Ігноруємо дати публікації (напр. 2026-10-17 або 17.10.2026)
                         if (/^\d{4}-\d{2}-\d{2}$/.test(line) || /^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(line)) {
                             continue;
                         }
@@ -1563,7 +1630,6 @@ def _extract_chapters_senkuro(page, url: str, on_log=None, stop_event: threading
 
                 ch_url = f"{base_origin}/manga/{slug}/chapters/{ch_id}/pages/1"
                 if ch_url not in seen_chapters:
-                    # На Senkuro / Senkognito немає вибору гілок перекладу — зберігаємо єдиним списком
                     seen_chapters[ch_url] = _make_chapter_entry(
                         vol=item.get('vol', '1'),
                         ch_num=item.get('num', '0'),
@@ -1580,7 +1646,9 @@ def _extract_chapters_senkuro(page, url: str, on_log=None, stop_event: threading
                 if same_pos_count >= 6:
                     break
                 time.sleep(0.25)
-        except Exception:
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             break
 
     chapters_list = list(seen_chapters.values())
@@ -1651,7 +1719,9 @@ def _try_extract_senkuro_api(page, target_chapter_id: str) -> list[str]:
                 return p.url || p.src || '';
             }).filter(Boolean);
         """, target_chapter_id) or []
-    except Exception:
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         raw_urls = []
 
     images = []
@@ -1672,7 +1742,6 @@ const prevY = window.scrollY;
 const prevHeight = document.body ? document.body.scrollHeight : 0;
 const currentPath = window.location.pathname || '';
 
-// 1. Перевірка, чи URL ще належить поточній главі (Senkuro при автопідвантаженні змінює URL на ID наступної глави)
 const pathChapterMatch = currentPath.match(/\/chapters\/(\d+)/);
 const currentChapterId = pathChapterMatch ? pathChapterMatch[1] : targetChapterId;
 const urlSwitchedToNext = Boolean(targetChapterId && currentChapterId !== targetChapterId);
@@ -1706,7 +1775,6 @@ function pickBestSrc(img) {
     return resolveUrl(raw);
 }
 
-// 2. Пошук першої межі кінця глави в DOM ("Над главой работали", "Следующая >", або посилання на іншу главу)
 let boundaryEl = null;
 const allAnchors = Array.from(document.querySelectorAll('a[href*="/chapters/"]'));
 for (const a of allAnchors) {
@@ -1731,7 +1799,6 @@ if (!boundaryEl) {
     }
 }
 
-// 3. Збір зображень ТІЛЬКИ ДО межі кінця глави (DOCUMENT_POSITION_PRECEDING)
 const allImgs = Array.from(document.querySelectorAll('img'));
 const validUrls = [];
 
@@ -1750,7 +1817,6 @@ for (const img of allImgs) {
     }
 }
 
-// 4. Зчитування індикатора сторінок (наприклад "1/21" праворуч), поки URL ще на поточній главі
 let totalPages = 0;
 if (!urlSwitchedToNext && document.body) {
     const sideNodes = Array.from(document.querySelectorAll('div, span, p, button'));
@@ -1769,7 +1835,6 @@ if (!urlSwitchedToNext && document.body) {
     }
 }
 
-// Перевірка, чи межа вже в межах видимості або вище (тобто ми дійшли до кінця глави)
 let reachedBoundary = false;
 if (boundaryEl) {
     const rect = boundaryEl.getBoundingClientRect();
@@ -1816,8 +1881,9 @@ def _detect_senkuro_chapter_slug(page, fallback_id: str) -> str:
             vol = vol_m.group(1) if vol_m else "1"
             num = ch_m.group(1)
             return f"v{vol}-c{num}"
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
     return f"ch-{fallback_id}"
 
 
@@ -1841,6 +1907,8 @@ def _extract_images_senkuro(
     try:
         page.get(target_url)
     except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
         log(tr("log_reader_open_err", err=e), "error")
         return []
 
@@ -1874,8 +1942,9 @@ def _extract_images_senkuro(
     log(tr("log_turbo_scan"), "warn")
     try:
         page.scroll.to_top()
-    except Exception:
-        pass
+    except Exception as e:
+        if is_page_disconnected_error(e):
+            raise
 
     images: list[str] = []
     total_pages = 0
@@ -1901,7 +1970,9 @@ def _extract_images_senkuro(
         prev_len = len(images)
         try:
             state = page.run_js(ATOMIC_SCAN_SENKURO_JS, target_chapter_id, True) or {}
-        except Exception:
+        except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             break
 
         if total_pages == 0 and state.get('totalPages', 0) > 0:
@@ -1926,8 +1997,9 @@ def _extract_images_senkuro(
                     log(tr("log_waiting_pages", cur=len(images), total=total_pages), "warn")
                 try:
                     page.run_js('window.scrollBy(0, -500);')
-                except Exception:
-                    pass
+                except Exception as e:
+                    if is_page_disconnected_error(e):
+                        raise
                 time.sleep(0.3)
                 continue
 
@@ -2237,6 +2309,8 @@ def download_single_chapter(
                 "save_dir": save_dir
             }
         except Exception as e:
+            if is_page_disconnected_error(e):
+                raise
             log(tr("log_chapter_proc_err", url=ch_url, err=e), "error")
             return {
                 "ok": False,
