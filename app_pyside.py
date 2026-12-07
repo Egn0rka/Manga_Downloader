@@ -244,15 +244,9 @@ class BrowserWorker(QThread):
     def _ensure_browser_and_auth(self, url: str) -> bool:
         domain = urlparse(url).netloc
 
-        if not core.is_mangadex_site(url) and not core.is_browser_alive(self.page):
+        if core.site_uses_browser(url) and not core.is_browser_alive(self.page):
             self._reset_browser()
             self.page = core.init_browser(on_log=self.log_signal.emit)
-
-        if core.requires_age_verification(url) and domain not in self.auth_confirmed_domains:
-            self.log_signal.emit(tr("log_auth_warn"), "warn")
-            self.auth_event.clear()
-            self.auth_required.emit()
-            self.auth_event.wait()
 
             if self.stop_event.is_set() or self._shutdown:
                 return False
@@ -343,7 +337,7 @@ class BrowserWorker(QThread):
                     continue
                 raise
 
-        if not core.is_mangadex_site(url) and core.is_browser_alive(self.page):
+        if core.site_uses_browser(url) and core.is_browser_alive(self.page):
             self._refresh_session_cookies(url)
 
         if self.stop_event.is_set():
@@ -448,7 +442,7 @@ class BrowserWorker(QThread):
 
             branch_folder = team_display if separate_by_branch else ""
             chapter_slug_override = ch.get("chapter_slug", "")
-            if not chapter_slug_override and core.is_senkuro_site(ch["url"]) and ch.get("vol") not in ("", "?") and ch.get("num") not in ("", "?"):
+            if not chapter_slug_override and ch.get("vol") not in ("", "?") and ch.get("num") not in ("", "?"):
                 chapter_slug_override = f"v{ch['vol']}-c{ch['num']}"
 
             result = None
@@ -994,12 +988,7 @@ class MainWindow(QMainWindow):
 
         self._clear_failed_state()
         save_dir = self.dir_input.text().strip() or self.default_save_dir
-        _, ch_slug = core.parse_slugs(url)
-        if core.is_madara_site(url):
-            ch_num = ch_slug.split("-c")[-1] if "-c" in ch_slug else ch_slug
-            single_chapter = [core._make_chapter_entry("1", ch_num, url)]
-        else:
-            single_chapter = [core._make_chapter_entry("?", ch_slug, url)]
+        single_chapter = [core.build_direct_chapter_entry(url)]
         self.worker.enqueue_download(single_chapter, save_dir, separate_by_branch=False)
 
     def populate_chapters(self, chapters: list[dict]):
