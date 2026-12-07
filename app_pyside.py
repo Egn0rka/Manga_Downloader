@@ -232,10 +232,20 @@ class BrowserWorker(QThread):
         self.auth_event.set()
         self.cmd_queue.put({"type": "shutdown"})
 
+    def _reset_browser(self):
+        if self.page is not None:
+            try:
+                self.page.quit()
+            except Exception:
+                pass
+            self.page = None
+        self.current_domain = ""
+
     def _ensure_browser_and_auth(self, url: str) -> bool:
         domain = urlparse(url).netloc
 
-        if self.page is None and not core.is_mangadex_site(url):
+        if not core.is_mangadex_site(url) and not core.is_browser_alive(self.page):
+            self._reset_browser()
             self.page = core.init_browser(on_log=self.log_signal.emit)
 
         if core.requires_age_verification(url) and domain not in self.auth_confirmed_domains:
@@ -278,12 +288,7 @@ class BrowserWorker(QThread):
                 pass
             self.session = None
 
-        if self.page is not None:
-            try:
-                self.page.quit()
-            except Exception:
-                pass
-            self.page = None
+        self._reset_browser()
 
     def run(self):
         while not self._shutdown:
@@ -315,18 +320,30 @@ class BrowserWorker(QThread):
         self._cleanup_browser()
 
     def _handle_scan(self, url: str):
-        if not self._ensure_browser_and_auth(url):
-            self.task_finished.emit("stopped")
-            return
+        chapters = []
+        for attempt in range(2):
+            if not self._ensure_browser_and_auth(url):
+                self.task_finished.emit("stopped")
+                return
 
-        chapters = core.extract_chapters_from_main_page(
-            self.page,
-            url,
-            on_log=self.log_signal.emit,
-            stop_event=self.stop_event,
-            session=self.session
-        )
-        if not core.is_mangadex_site(url):
+            try:
+                chapters = core.extract_chapters_from_main_page(
+                    self.page,
+                    url,
+                    on_log=self.log_signal.emit,
+                    stop_event=self.stop_event,
+                    session=self.session
+                )
+                break
+            except Exception as e:
+                if core.is_page_disconnected_error(e) and attempt == 0 and not self.stop_event.is_set():
+                    self.log_signal.emit(tr("log_browser_reconnecting"), "warn")
+                    self._reset_browser()
+                    time.sleep(0.6)
+                    continue
+                raise
+
+        if not core.is_mangadex_site(url) and core.is_browser_alive(self.page):
             self._refresh_session_cookies(url)
 
         if self.stop_event.is_set():
@@ -434,21 +451,56 @@ class BrowserWorker(QThread):
             if not chapter_slug_override and core.is_senkuro_site(ch["url"]) and ch.get("vol") not in ("", "?") and ch.get("num") not in ("", "?"):
                 chapter_slug_override = f"v{ch['vol']}-c{ch['num']}"
 
-            result = core.download_single_chapter(
-                self.page,
-                self.session,
-                ch["url"],
-                save_dir,
-                branch_folder=branch_folder,
-                chapter_slug_override=chapter_slug_override,
-                manga_slug_override=ch.get("manga_slug", ""),
-                on_total_pages=lambda tot: self.page_progress.emit(0, tot),
-                on_page_done=lambda done, tot: self.page_progress.emit(done, tot),
-                on_log=self.log_signal.emit,
-                stop_event=self.stop_event
-            )
+            result = None
+            for attempt in range(2):
+                if not self._ensure_browser_and_auth(ch["url"]):
+                    self.log_signal.emit(tr("log_download_stopped"), "warn")
+                    self._emit_log_summary(total_chapters, succeeded_count, failed_entries, separate_by_branch, stopped=True)
+                    self.download_report.emit({
+                        "total": total_chapters,
+                        "succeeded": succeeded_count,
+                        "failed_entries": failed_entries,
+                        "stopped": True,
+                        "save_dir": save_dir,
+                        "separate_by_branch": separate_by_branch
+                    })
+                    self.task_finished.emit("stopped")
+                    return
 
-            if result.get("status") == "stopped" or self.stop_event.is_set():
+                try:
+                    result = core.download_single_chapter(
+                        self.page,
+                        self.session,
+                        ch["url"],
+                        save_dir,
+                        branch_folder=branch_folder,
+                        chapter_slug_override=chapter_slug_override,
+                        manga_slug_override=ch.get("manga_slug", ""),
+                        on_total_pages=lambda tot: self.page_progress.emit(0, tot),
+                        on_page_done=lambda done, tot: self.page_progress.emit(done, tot),
+                        on_log=self.log_signal.emit,
+                        stop_event=self.stop_event
+                    )
+                    break
+                except Exception as e:
+                    if core.is_page_disconnected_error(e) and attempt == 0 and not self.stop_event.is_set():
+                        self.log_signal.emit(tr("log_browser_reconnecting"), "warn")
+                        self._reset_browser()
+                        time.sleep(0.6)
+                        continue
+                    self.log_signal.emit(tr("log_chapter_proc_err", url=ch["url"], err=e), "error")
+                    result = {
+                        "ok": False,
+                        "status": "failed",
+                        "reason_key": "fail_reason_exception",
+                        "reason_kwargs": {"err": str(e)},
+                        "saved": 0,
+                        "expected": 0,
+                        "save_dir": save_dir
+                    }
+                    break
+
+            if (result and result.get("status") == "stopped") or self.stop_event.is_set():
                 self.log_signal.emit(tr("log_download_stopped"), "warn")
                 self._emit_log_summary(total_chapters, succeeded_count, failed_entries, separate_by_branch, stopped=True)
                 self.download_report.emit({
@@ -462,11 +514,11 @@ class BrowserWorker(QThread):
                 self.task_finished.emit("stopped")
                 return
 
-            if result.get("ok"):
+            if result and result.get("ok"):
                 succeeded_count += 1
             else:
-                reason_key = result.get("reason_key", "fail_reason_unknown")
-                reason_kwargs = result.get("reason_kwargs", {})
+                reason_key = (result or {}).get("reason_key", "fail_reason_unknown")
+                reason_kwargs = (result or {}).get("reason_kwargs", {})
                 reason_text = tr(reason_key, **reason_kwargs)
                 self.log_signal.emit(
                     tr("log_chapter_failed_item", label=label, reason=reason_text),
@@ -474,11 +526,11 @@ class BrowserWorker(QThread):
                 )
                 failed_entries.append({
                     "chapter": ch,
-                    "status": result.get("status", "failed"),
+                    "status": (result or {}).get("status", "failed"),
                     "reason_key": reason_key,
                     "reason_kwargs": reason_kwargs,
-                    "saved": result.get("saved", 0),
-                    "expected": result.get("expected", 0)
+                    "saved": (result or {}).get("saved", 0),
+                    "expected": (result or {}).get("expected", 0)
                 })
 
             self.chapter_progress.emit(idx, total_chapters, f"[{idx}/{total_chapters}] {label}")
