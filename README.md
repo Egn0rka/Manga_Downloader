@@ -40,10 +40,19 @@ A Python desktop application for quickly scanning and multithreaded downloading 
 
 ## Project Structure
 
-* `app_pyside.py` — graphical user interface and background browser control thread (`BrowserWorker`).
-* `core.py` — logic for parsing chapters, handling age restrictions, managing sessions, and multithreaded image loading.
-* `i18n.py` — translation dictionaries and language settings storage.
-* `requirements.txt` — a list of libraries required to run the project from source code.
+* `app_pyside.py` - Graphical user interface (PySide6) and background threads.
+* `core.py` - Multithreaded Loading Orchestrator and GUI Facade.
+* `i18n.py` - Тranslation dictionaries and language settings storage.
+* `browser.py` - Chromium Settings (CDP), Bypassing Cloudflare, 18+, and AdBlock.
+* `utils.py` - Normalizing headings, filtering ranges, sanitizing paths.
+* `requirements.txt` - А list of libraries required to run the project from source code.
+* `sites/` - Isolated website providers.
+* `__init__.py` - URL Registration and Routing.
+* `base.py` - BaseSiteProvider Base Contract.
+* `mangadex.py` - MangaDex (official REST API, originals /data/).
+* `lib_social.py` - MangaLib, HentaiLib, SlashLib, YaoiLib (auto-portrait mode added).
+* `madara.py` - Manga18FX, Webtoon.xyz (instant DOM parsing).
+* `senkuro.py` - Senkuro / Senkognito (auto-portrait mode added).
 
 ## Running the Pre-built Build 
 
