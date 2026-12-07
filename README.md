@@ -62,6 +62,43 @@ A Python desktop application for quickly scanning and multithreaded downloading 
 
 ## Running from Source Code and Building
 
+### Prerequisites
+* **Python 3.10+**
+* **Google Chrome** or **Chromium** installed on your system (required for browser automation via DrissionPage).
+
 ### Installing Dependencies
+Clone the repository, create a virtual environment, and install the required packages:
+
+**Linux / macOS:**
 ```bash
+git clone [https://github.com/Egn0rka/Manga_Downloader.git](https://github.com/Egn0rka/Manga_Downloader.git)
+cd Manga_Downloader
+python -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+```
+
+**Windows (PowerShell / CMD):**
+```powershell
+git clone [https://github.com/Egn0rka/Manga_Downloader.git](https://github.com/Egn0rka/Manga_Downloader.git)
+cd Manga_Downloader
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### Running from Source
+With the virtual environment activated, launch the application:
+```bash
+python app_pyside.py
+```
+
+### Building Standalone Executable
+To package the application into a single executable file using **PyInstaller**:
+
+```bash
+pip install pyinstaller
+pyinstaller --noconfirm --onefile --windowed --name "MangaLoader" app_pyside.py
+```
+
+The compiled executable will be generated inside the `dist/` folder (`dist/MangaLoader` on Linux or `dist/MangaLoader.exe` on Windows).
