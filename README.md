@@ -98,7 +98,7 @@ To package the application into a single executable file using **PyInstaller**:
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --onefile --windowed --name "MangaLoader" app_pyside.py
+python -m PyInstaller --noconsole --onefile --collect-data DrissionPage --name "MangaDownloader" app_pyside.py
 ```
 
 The compiled executable will be generated inside the `dist/` folder (`dist/MangaLoader` on Linux or `dist/MangaLoader.exe` on Windows).
